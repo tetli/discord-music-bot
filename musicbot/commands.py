@@ -17,12 +17,14 @@ from musicbot.player import GuildPlayer, Track, format_duration
 
 log = logging.getLogger(__name__)
 
-GHOST_FLAG = "-ghost"
+PLAY_QUERY_HELP = "A YouTube URL or search text"
+PLAY_GHOST_HELP = "Only you see what was queued, and the channel gets no Now playing message (default: False)"
 
 HELP_TEXT = """\
 **Music bot commands** (every command also works with `!`, e.g. `!play`, `!skip`)
 `/play <query>` - play a YouTube link, playlist link, or search
-`/play <query> -ghost` - queue it without telling the channel (slash command only)
+`/play <query> ghost:True` - queue it without telling the channel (slash command only)
+`/p`, `!p` - short for play
 `/playlist load <name> [shuffle]` - queue a playlist file
 `/playlist list` - list playlist files
 `/playlist add <name> <url>` - add a link to a playlist file
@@ -62,14 +64,6 @@ def queue_entry(track: Track) -> str:
 async def reply(ctx: commands.Context, message: str, *, ephemeral: bool = False) -> None:
     """Reply to a slash or ! command. ephemeral only applies to slash commands."""
     await ctx.send(message, ephemeral=ephemeral)
-
-
-def split_ghost_flag(query: str) -> tuple[str, bool]:
-    """Strip a trailing -ghost flag from a /play query. Returns (query, ghost)."""
-    words = query.split()
-    if words and words[-1].lower() == GHOST_FLAG:
-        return " ".join(words[:-1]), True
-    return query.strip(), False
 
 
 def unwrap_error(error: Exception) -> Exception:
@@ -187,16 +181,21 @@ class Music(commands.Cog):
             player.start_idle_timer()
         await reply(ctx, f"Joined {channel.mention}.")
 
-    @commands.hybrid_command(description="Play a YouTube link or search YouTube")
-    @app_commands.describe(query="A YouTube URL or search text. End it with -ghost to only tell you what was queued.")
+    @commands.hybrid_command(description="Play a YouTube link or search YouTube", usage="<query>")
+    @app_commands.describe(query=PLAY_QUERY_HELP, ghost=PLAY_GHOST_HELP)
     @commands.guild_only()
-    async def play(self, ctx: commands.Context, *, query: str):
-        query, ghost = split_ghost_flag(query)
-        note = ""
-        if ghost and ctx.interaction is None:
-            # A ! message is visible to everyone anyway, and only slash replies can be private.
-            ghost = False
-            note = f" (`{GHOST_FLAG}` only works with /play.)"
+    async def play(self, ctx: commands.Context, *, query: str, ghost: bool = False):
+        await self.play_query(ctx, query, ghost)
+
+    @commands.hybrid_command(description="Short for /play", usage="<query>")
+    @app_commands.describe(query=PLAY_QUERY_HELP, ghost=PLAY_GHOST_HELP)
+    @commands.guild_only()
+    async def p(self, ctx: commands.Context, *, query: str, ghost: bool = False):
+        await self.play_query(ctx, query, ghost)
+
+    async def play_query(self, ctx: commands.Context, query: str, ghost: bool) -> None:
+        """/play and /p. With ! the query takes the whole line, so ghost is always False there."""
+        query = query.strip()
         if not query:
             await reply(ctx, "Tell me what to play: a YouTube link or search text.", ephemeral=True)
             return
@@ -227,7 +226,7 @@ class Music(commands.Cog):
             message = f"Queued {len(tracks)} tracks from the playlist (starting at position {position})."
             if capped:
                 message += f" The playlist was cut off at {config.MAX_PLAYLIST_ENTRIES} tracks."
-            await reply(ctx, message + note, ephemeral=ghost)
+            await reply(ctx, message, ephemeral=ghost)
             return
 
         try:
@@ -243,9 +242,9 @@ class Music(commands.Cog):
         position = player.enqueue([track], announce=False)
         label = f"**{esc(track.label)}** [{format_duration(track.duration)}]"
         if was_idle and position == 1:
-            await reply(ctx, f"Playing {label}{note}", ephemeral=ghost)
+            await reply(ctx, f"Playing {label}", ephemeral=ghost)
         else:
-            await reply(ctx, f"Queued {label} at position {position}.{note}", ephemeral=ghost)
+            await reply(ctx, f"Queued {label} at position {position}.", ephemeral=ghost)
 
     @commands.hybrid_command(description="Skip the current track")
     @commands.guild_only()

@@ -1,10 +1,8 @@
 import asyncio
 import types
 
-import pytest
-
 from musicbot import commands as music_commands
-from musicbot.commands import Music, queue_entry, split_ghost_flag
+from musicbot.commands import Music, queue_entry
 from musicbot.player import Track
 
 
@@ -20,23 +18,7 @@ def test_queue_entry_without_title_suppresses_link_preview():
     assert queue_entry(track) == "<https://www.youtube.com/watch?v=a> (couldn't load info)"
 
 
-# ---- -ghost flag ------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "query, expected",
-    [
-        ("song name -ghost", ("song name", True)),
-        ("song name -GHOST", ("song name", True)),
-        ("  https://youtu.be/abcdefghijk   -ghost  ", ("https://youtu.be/abcdefghijk", True)),
-        ("song name", ("song name", False)),
-        ("justin bieber ghost", ("justin bieber ghost", False)),
-        ("-ghost song", ("-ghost song", False)),
-        ("-ghost", ("", True)),
-    ],
-)
-def test_split_ghost_flag(query, expected):
-    assert split_ghost_flag(query) == expected
+# ---- /play and the ghost option ------------------------------------------------------------
 
 
 class FakeCtx:
@@ -63,7 +45,7 @@ class FakePlayer:
         return 1
 
 
-def run_play(monkeypatch, query, *, slash):
+def run_play(monkeypatch, query, *, ghost=False, slash=True, command=Music.play):
     def fake_resolve(q, requested_by):
         return Track(page_url="https://www.youtube.com/watch?v=a", title=q, duration=60, requested_by=requested_by)
 
@@ -77,30 +59,31 @@ def run_play(monkeypatch, query, *, slash):
 
     cog.connect = fake_connect
     ctx = FakeCtx(slash=slash)
-    asyncio.run(Music.play.callback(cog, ctx, query=query))
+    asyncio.run(command.callback(cog, ctx, query=query, ghost=ghost))
     return ctx, player
 
 
 def test_ghost_play_replies_privately_and_marks_track(monkeypatch):
-    ctx, player = run_play(monkeypatch, "some song -ghost", slash=True)
+    ctx, player = run_play(monkeypatch, "some song", ghost=True)
     assert ctx.deferred_ephemeral is True
     assert ctx.sent == [("Playing **some song** [1:00]", True)]
     assert [t.ghost for t in player.enqueued] == [True]
 
 
 def test_normal_play_replies_publicly(monkeypatch):
-    ctx, player = run_play(monkeypatch, "some song", slash=True)
+    ctx, player = run_play(monkeypatch, "some song")
+    assert ctx.deferred_ephemeral is False
     assert ctx.sent == [("Playing **some song** [1:00]", False)]
     assert [t.ghost for t in player.enqueued] == [False]
 
 
-def test_ghost_flag_with_prefix_plays_publicly_with_note(monkeypatch):
-    ctx, player = run_play(monkeypatch, "some song -ghost", slash=False)
-    assert ctx.sent == [("Playing **some song** [1:00] (`-ghost` only works with /play.)", False)]
-    assert [t.ghost for t in player.enqueued] == [False]
+def test_p_is_a_shortcut_for_play(monkeypatch):
+    ctx, player = run_play(monkeypatch, "some song", ghost=True, command=Music.p)
+    assert ctx.sent == [("Playing **some song** [1:00]", True)]
+    assert [t.ghost for t in player.enqueued] == [True]
 
 
-def test_ghost_flag_alone_asks_for_a_query(monkeypatch):
-    ctx, player = run_play(monkeypatch, "-ghost", slash=True)
+def test_blank_query_asks_for_one(monkeypatch):
+    ctx, player = run_play(monkeypatch, "   ")
     assert ctx.sent == [("Tell me what to play: a YouTube link or search text.", True)]
     assert player.enqueued == []

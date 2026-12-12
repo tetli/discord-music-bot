@@ -50,7 +50,8 @@ Every command works both as a slash command (`/play ...`) and with a `!` prefix 
 | Command | What it does |
 |---|---|
 | `/play <query>` | Play a YouTube link or search text (top result). A YouTube playlist link queues every video. |
-| `/play <query> -ghost` | Same, but only you see what was queued, and the bot doesn't post "Now playing" for it. Slash command only: with `!play` the flag is ignored. |
+| `/play <query> [ghost]` | Set `ghost` to True and only you see what was queued, and the bot doesn't post "Now playing" for it. Defaults to False. Slash command only. |
+| `/p <query> [ghost]` | Short for `/play` (also `!p`). |
 | `/playlist load <name> [shuffle]` | Queue `playlists/<name>.txt`, optionally shuffled. |
 | `/playlist list` | List playlist files and how many entries each has. |
 | `/playlist add <name> <url>` | Append a link to a playlist file (creates it if needed). |
