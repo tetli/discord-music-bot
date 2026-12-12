@@ -18,7 +18,7 @@ Check with `ffmpeg -version`. The bot refuses to start if ffmpeg is missing.
 
 1. Go to <https://discord.com/developers/applications> and click **New Application**.
 2. Open the **Bot** tab and click **Reset Token**. Copy the token (you'll paste it into `.env`). Treat it like a password.
-   No privileged intents are needed; leave them off.
+   On the same tab, under **Privileged Gateway Intents**, switch on **Message Content Intent** and save. The `!` commands need it; without it the bot won't start.
 3. Open **OAuth2 → URL Generator**:
    - Scopes: `bot` and `applications.commands`
    - Bot permissions: `Connect` and `Speak` (plus `Send Messages` so it can announce tracks)
@@ -43,13 +43,14 @@ The first run creates a `.venv` folder and installs the dependencies. Every run 
 
 You can also run it by hand: `pip install -r requirements.txt`, then `python -m musicbot.main`.
 
-Slash commands may take a minute to show up in Discord the first time. If they don't, restart your Discord client (Ctrl+R).
+Every command works both as a slash command (`/play ...`) and with a `!` prefix (`!play ...`). Slash commands may take a minute to show up in Discord the first time. If they don't, restart your Discord client (Ctrl+R).
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `/play <query>` | Play a YouTube link or search text (top result). A YouTube playlist link queues every video. |
+| `/play <query> -ghost` | Same, but only you see what was queued, and the bot doesn't post "Now playing" for it. Slash command only: with `!play` the flag is ignored. |
 | `/playlist load <name> [shuffle]` | Queue `playlists/<name>.txt`, optionally shuffled. |
 | `/playlist list` | List playlist files and how many entries each has. |
 | `/playlist add <name> <url>` | Append a link to a playlist file (creates it if needed). |
@@ -66,6 +67,8 @@ Slash commands may take a minute to show up in Discord the first time. If they d
 | `/loop <off\|track\|queue>` | `track` repeats the current track, `queue` repeats the whole queue. |
 | `/volume <0-100>` | Set the volume (default 50). |
 | `/help` | List the commands. |
+
+All of these also work with `!` instead of `/`, e.g. `!play never gonna give you up`, `!volume 30`, `!playlist load chill true`.
 
 Control commands (skip, pause, volume, ...) only work if you're in the same voice channel as the bot. The bot leaves on its own after 5 minutes with nothing playing, or 2 minutes alone in the channel.
 
