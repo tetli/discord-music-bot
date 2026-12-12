@@ -12,20 +12,31 @@ from musicbot import config
 
 log = logging.getLogger("musicbot")
 
+COMMAND_PREFIX = "!"
+
 
 class MusicBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.voice_states = True
-        # The prefix is never used; all commands are slash commands.
-        super().__init__(command_prefix=commands.when_mentioned, intents=intents, help_command=None)
+        # For ! commands. message_content is privileged: it must be switched on in the Developer Portal.
+        intents.guild_messages = True
+        intents.message_content = True
+        super().__init__(command_prefix=commands.when_mentioned_or(COMMAND_PREFIX), intents=intents, help_command=None)
         self.players: dict = {}  # guild id -> GuildPlayer
 
     async def setup_hook(self):
         await self.load_extension("musicbot.commands")
         synced = await self.tree.sync()
         log.info("Synced %d slash commands", len(synced))
+
+    async def on_command_error(self, ctx: commands.Context, error: commands.CommandError):
+        if isinstance(error, commands.CommandNotFound):
+            return  # ordinary chat that starts with "!"
+        if ctx.cog is not None and ctx.cog.has_error_handler():
+            return
+        log.error("Error in command %s", ctx.command, exc_info=error)
 
     async def on_ready(self):
         log.info("Logged in as %s (id %s). Ready.", self.user, self.user.id)
@@ -119,6 +130,11 @@ def main() -> None:
     # log_handler=None: keep our logging setup instead of discord.py's default.
     try:
         bot.run(config.DISCORD_TOKEN, log_handler=None)
+    except discord.PrivilegedIntentsRequired:
+        sys.exit(
+            "Discord refused the Message Content intent, which ! commands need. In the Developer Portal, "
+            "open your application's Bot tab and switch on Message Content Intent, then start the bot again."
+        )
     except discord.LoginFailure:
         sys.exit("Discord rejected the token. Check DISCORD_TOKEN in .env (reset it in the Developer Portal if needed).")
 
