@@ -1,4 +1,4 @@
-"""Slash commands."""
+"""Commands. Each one works as a slash command (/play) and with the ! prefix (!play)."""
 
 from __future__ import annotations
 
@@ -17,9 +17,12 @@ from musicbot.player import GuildPlayer, Track, format_duration
 
 log = logging.getLogger(__name__)
 
+GHOST_FLAG = "-ghost"
+
 HELP_TEXT = """\
-**Music bot commands**
+**Music bot commands** (every command also works with `!`, e.g. `!play`, `!skip`)
 `/play <query>` - play a YouTube link, playlist link, or search
+`/play <query> -ghost` - queue it without telling the channel (slash command only)
 `/playlist load <name> [shuffle]` - queue a playlist file
 `/playlist list` - list playlist files
 `/playlist add <name> <url>` - add a link to a playlist file
@@ -56,12 +59,30 @@ def queue_entry(track: Track) -> str:
     return f"<{track.page_url}>{note}"
 
 
-async def reply(interaction: discord.Interaction, message: str, *, ephemeral: bool = False) -> None:
-    """Respond to an interaction whether or not it was deferred."""
-    if interaction.response.is_done():
-        await interaction.followup.send(message, ephemeral=ephemeral)
-    else:
-        await interaction.response.send_message(message, ephemeral=ephemeral)
+async def reply(ctx: commands.Context, message: str, *, ephemeral: bool = False) -> None:
+    """Reply to a slash or ! command. ephemeral only applies to slash commands."""
+    await ctx.send(message, ephemeral=ephemeral)
+
+
+def split_ghost_flag(query: str) -> tuple[str, bool]:
+    """Strip a trailing -ghost flag from a /play query. Returns (query, ghost)."""
+    words = query.split()
+    if words and words[-1].lower() == GHOST_FLAG:
+        return " ".join(words[:-1]), True
+    return query.strip(), False
+
+
+def unwrap_error(error: Exception) -> Exception:
+    """Dig the real exception out of discord.py's wrappers."""
+    wrappers = (commands.HybridCommandError, commands.CommandInvokeError, app_commands.CommandInvokeError)
+    while isinstance(error, wrappers) and getattr(error, "original", None) is not None:
+        error = error.original
+    return error
+
+
+def usage(command: commands.Command) -> str:
+    text = f"!{command.qualified_name} {command.signature}".strip()
+    return f"Usage: `{text}`"
 
 
 class Music(commands.Cog):
@@ -87,19 +108,19 @@ class Music(commands.Cog):
     def _forget_player(self, guild_id: int) -> None:
         self.players.pop(guild_id, None)
 
-    def join_target(self, interaction: discord.Interaction) -> tuple[discord.VoiceChannel | None, str | None]:
+    def join_target(self, ctx: commands.Context) -> tuple[discord.VoiceChannel | None, str | None]:
         """Pick the voice channel to join for this user. Returns (channel, error)."""
-        member = interaction.user
+        member = ctx.author
         if not isinstance(member, discord.Member) or member.voice is None or member.voice.channel is None:
             return None, "Join a voice channel first."
         channel = member.voice.channel
-        voice = interaction.guild.voice_client
+        voice = ctx.guild.voice_client
         if voice and voice.is_connected() and voice.channel != channel:
-            player = self.get_player(interaction.guild)
+            player = self.get_player(ctx.guild)
             if player and player.queue.current is not None:
                 return None, f"I'm already playing in {voice.channel.mention}. Join me there."
         if voice is None or voice.channel != channel:
-            perms = channel.permissions_for(interaction.guild.me)
+            perms = channel.permissions_for(ctx.guild.me)
             missing = [name for name, ok in (("Connect", perms.connect), ("Speak", perms.speak)) if not ok]
             if missing:
                 return None, f"I need the {' and '.join(missing)} permission in {channel.mention}."
@@ -107,12 +128,14 @@ class Music(commands.Cog):
                 return None, f"{channel.mention} is full."
         return channel, None
 
-    async def connect(self, interaction: discord.Interaction, channel: discord.VoiceChannel) -> GuildPlayer | None:
+    async def connect(
+        self, ctx: commands.Context, channel: discord.VoiceChannel, *, ephemeral: bool = False
+    ) -> GuildPlayer | None:
         """Connect (or move) to channel and return the guild's player.
 
         On failure, tells the user and returns None.
         """
-        guild = interaction.guild
+        guild = ctx.guild
         voice = guild.voice_client
         try:
             if voice is None or not voice.is_connected():
@@ -121,157 +144,168 @@ class Music(commands.Cog):
                 await voice.move_to(channel)
         except (asyncio.TimeoutError, discord.ClientException) as e:
             log.warning("Could not connect to voice in guild %s: %s", guild.id, e)
-            await reply(interaction, f"I couldn't connect to {channel.mention}. Try again in a moment.")
+            await reply(ctx, f"I couldn't connect to {channel.mention}. Try again in a moment.", ephemeral=ephemeral)
             return None
         player = self.get_or_create_player(guild)
         player.voice = voice
-        player.text_channel = interaction.channel
+        player.text_channel = ctx.channel
         player.update_alone_timer()
         return player
 
-    async def control_player(self, interaction: discord.Interaction) -> GuildPlayer | None:
+    async def control_player(self, ctx: commands.Context) -> GuildPlayer | None:
         """For control commands: the user must be in the bot's voice channel."""
-        voice = interaction.guild.voice_client
-        player = self.get_player(interaction.guild)
+        voice = ctx.guild.voice_client
+        player = self.get_player(ctx.guild)
         if voice is None or player is None:
-            await reply(interaction, "I'm not in a voice channel.", ephemeral=True)
+            await reply(ctx, "I'm not in a voice channel.", ephemeral=True)
             return None
-        member = interaction.user
+        member = ctx.author
         if not isinstance(member, discord.Member) or member.voice is None or member.voice.channel != voice.channel:
-            await reply(interaction, f"You need to be in {voice.channel.mention} to do that.", ephemeral=True)
+            await reply(ctx, f"You need to be in {voice.channel.mention} to do that.", ephemeral=True)
             return None
-        player.text_channel = interaction.channel
+        player.text_channel = ctx.channel
         return player
 
     # ---- commands -------------------------------------------------------------
 
-    @app_commands.command(description="Show the list of commands")
-    async def help(self, interaction: discord.Interaction):
-        await interaction.response.send_message(HELP_TEXT, ephemeral=True)
+    @commands.hybrid_command(description="Show the list of commands")
+    async def help(self, ctx: commands.Context):
+        await reply(ctx, HELP_TEXT, ephemeral=True)
 
-    @app_commands.command(description="Join your voice channel")
-    @app_commands.guild_only()
-    async def join(self, interaction: discord.Interaction):
-        channel, error = self.join_target(interaction)
+    @commands.hybrid_command(description="Join your voice channel")
+    @commands.guild_only()
+    async def join(self, ctx: commands.Context):
+        channel, error = self.join_target(ctx)
         if error:
-            await reply(interaction, error, ephemeral=True)
+            await reply(ctx, error, ephemeral=True)
             return
-        await interaction.response.defer()
-        player = await self.connect(interaction, channel)
+        await ctx.typing()
+        player = await self.connect(ctx, channel)
         if player is None:
             return
         if player.queue.current is None:
             player.start_idle_timer()
-        await reply(interaction, f"Joined {channel.mention}.")
+        await reply(ctx, f"Joined {channel.mention}.")
 
-    @app_commands.command(description="Play a YouTube link or search YouTube")
-    @app_commands.describe(query="A YouTube URL or search text")
-    @app_commands.guild_only()
-    async def play(self, interaction: discord.Interaction, query: str):
-        query = query.strip()
-        channel, error = self.join_target(interaction)
+    @commands.hybrid_command(description="Play a YouTube link or search YouTube")
+    @app_commands.describe(query="A YouTube URL or search text. End it with -ghost to only tell you what was queued.")
+    @commands.guild_only()
+    async def play(self, ctx: commands.Context, *, query: str):
+        query, ghost = split_ghost_flag(query)
+        note = ""
+        if ghost and ctx.interaction is None:
+            # A ! message is visible to everyone anyway, and only slash replies can be private.
+            ghost = False
+            note = f" (`{GHOST_FLAG}` only works with /play.)"
+        if not query:
+            await reply(ctx, "Tell me what to play: a YouTube link or search text.", ephemeral=True)
+            return
+        channel, error = self.join_target(ctx)
         if error:
-            await reply(interaction, error, ephemeral=True)
+            await reply(ctx, error, ephemeral=True)
             return
         if query.startswith(("http://", "https://")) and not playlists.is_youtube_url(query):
-            await reply(interaction, "I can only play YouTube links (or search text).", ephemeral=True)
+            await reply(ctx, "I can only play YouTube links (or search text).", ephemeral=True)
             return
-        await interaction.response.defer()
-        requested_by = interaction.user.display_name
+        await ctx.typing(ephemeral=ghost)
+        requested_by = ctx.author.display_name
 
         if playlists.is_playlist_url(query):
             try:
                 tracks = await asyncio.to_thread(ytdl.expand_playlist, query, requested_by)
             except ytdl.YTDLError as e:
-                await reply(interaction, f"Couldn't load that playlist: {e}")
+                await reply(ctx, f"Couldn't load that playlist: {e}", ephemeral=ghost)
                 return
             capped = len(tracks) > config.MAX_PLAYLIST_ENTRIES
             tracks = tracks[: config.MAX_PLAYLIST_ENTRIES]
-            player = await self.connect(interaction, channel)
+            for track in tracks:
+                track.ghost = ghost
+            player = await self.connect(ctx, channel, ephemeral=ghost)
             if player is None:
                 return
             position = player.enqueue(tracks)
             message = f"Queued {len(tracks)} tracks from the playlist (starting at position {position})."
             if capped:
                 message += f" The playlist was cut off at {config.MAX_PLAYLIST_ENTRIES} tracks."
-            await reply(interaction, message)
+            await reply(ctx, message + note, ephemeral=ghost)
             return
 
         try:
             track = await asyncio.to_thread(ytdl.search_or_resolve, query, requested_by)
         except ytdl.YTDLError as e:
-            await reply(interaction, f"Couldn't play that: {e}")
+            await reply(ctx, f"Couldn't play that: {e}", ephemeral=ghost)
             return
-        player = await self.connect(interaction, channel)
+        track.ghost = ghost
+        player = await self.connect(ctx, channel, ephemeral=ghost)
         if player is None:
             return
         was_idle = player.queue.current is None
         position = player.enqueue([track], announce=False)
         label = f"**{esc(track.label)}** [{format_duration(track.duration)}]"
         if was_idle and position == 1:
-            await reply(interaction, f"Playing {label}")
+            await reply(ctx, f"Playing {label}{note}", ephemeral=ghost)
         else:
-            await reply(interaction, f"Queued {label} at position {position}.")
+            await reply(ctx, f"Queued {label} at position {position}.{note}", ephemeral=ghost)
 
-    @app_commands.command(description="Skip the current track")
-    @app_commands.guild_only()
-    async def skip(self, interaction: discord.Interaction):
-        player = await self.control_player(interaction)
+    @commands.hybrid_command(description="Skip the current track")
+    @commands.guild_only()
+    async def skip(self, ctx: commands.Context):
+        player = await self.control_player(ctx)
         if player is None:
             return
         current = player.queue.current
         if player.skip():
-            await reply(interaction, f"Skipped **{esc(current.label)}**." if current else "Skipped.")
+            await reply(ctx, f"Skipped **{esc(current.label)}**." if current else "Skipped.")
         else:
-            await reply(interaction, "Nothing is playing.", ephemeral=True)
+            await reply(ctx, "Nothing is playing.", ephemeral=True)
 
-    @app_commands.command(description="Pause playback")
-    @app_commands.guild_only()
-    async def pause(self, interaction: discord.Interaction):
-        player = await self.control_player(interaction)
+    @commands.hybrid_command(description="Pause playback")
+    @commands.guild_only()
+    async def pause(self, ctx: commands.Context):
+        player = await self.control_player(ctx)
         if player is None:
             return
         if player.pause():
-            await reply(interaction, "Paused.")
+            await reply(ctx, "Paused.")
         else:
-            await reply(interaction, "Nothing is playing.", ephemeral=True)
+            await reply(ctx, "Nothing is playing.", ephemeral=True)
 
-    @app_commands.command(description="Resume playback")
-    @app_commands.guild_only()
-    async def resume(self, interaction: discord.Interaction):
-        player = await self.control_player(interaction)
+    @commands.hybrid_command(description="Resume playback")
+    @commands.guild_only()
+    async def resume(self, ctx: commands.Context):
+        player = await self.control_player(ctx)
         if player is None:
             return
         if player.resume():
-            await reply(interaction, "Resumed.")
+            await reply(ctx, "Resumed.")
         else:
-            await reply(interaction, "Nothing is paused.", ephemeral=True)
+            await reply(ctx, "Nothing is paused.", ephemeral=True)
 
-    @app_commands.command(description="Stop playback and clear the queue")
-    @app_commands.guild_only()
-    async def stop(self, interaction: discord.Interaction):
-        player = await self.control_player(interaction)
+    @commands.hybrid_command(description="Stop playback and clear the queue")
+    @commands.guild_only()
+    async def stop(self, ctx: commands.Context):
+        player = await self.control_player(ctx)
         if player is None:
             return
         player.stop()
-        await reply(interaction, "Stopped and cleared the queue.")
+        await reply(ctx, "Stopped and cleared the queue.")
 
-    @app_commands.command(description="Stop, clear the queue and leave the voice channel")
-    @app_commands.guild_only()
-    async def leave(self, interaction: discord.Interaction):
-        player = await self.control_player(interaction)
+    @commands.hybrid_command(description="Stop, clear the queue and leave the voice channel")
+    @commands.guild_only()
+    async def leave(self, ctx: commands.Context):
+        player = await self.control_player(ctx)
         if player is None:
             return
         await player.destroy()
-        await reply(interaction, "Bye!")
+        await reply(ctx, "Bye!")
 
-    @app_commands.command(name="queue", description="Show the queue")
+    @commands.hybrid_command(name="queue", description="Show the queue")
     @app_commands.describe(page="Page number (10 tracks per page)")
-    @app_commands.guild_only()
-    async def queue_(self, interaction: discord.Interaction, page: app_commands.Range[int, 1] = 1):
-        player = self.get_player(interaction.guild)
+    @commands.guild_only()
+    async def queue_(self, ctx: commands.Context, page: commands.Range[int, 1] = 1):
+        player = self.get_player(ctx.guild)
         if player is None or (player.queue.current is None and not player.queue.upcoming):
-            await reply(interaction, "The queue is empty.", ephemeral=True)
+            await reply(ctx, "The queue is empty.", ephemeral=True)
             return
         queue = player.queue
         upcoming = list(queue.upcoming)
@@ -281,7 +315,7 @@ class Music(commands.Cog):
         page_tracks = upcoming[start : start + config.QUEUE_PAGE_SIZE]
 
         if any(t.needs_metadata for t in page_tracks):
-            await interaction.response.defer()
+            await ctx.typing()
             await player.ensure_metadata(page_tracks, timeout=config.QUEUE_METADATA_TIMEOUT)
 
         lines = []
@@ -300,66 +334,66 @@ class Music(commands.Cog):
             lines.append("Nothing else is queued.")
         if queue.loop_mode != "off":
             lines.append(f"Loop: {queue.loop_mode}")
-        await reply(interaction, "\n".join(lines))
+        await reply(ctx, "\n".join(lines))
 
-    @app_commands.command(description="Show the current track")
-    @app_commands.guild_only()
-    async def nowplaying(self, interaction: discord.Interaction):
-        player = self.get_player(interaction.guild)
+    @commands.hybrid_command(description="Show the current track")
+    @commands.guild_only()
+    async def nowplaying(self, ctx: commands.Context):
+        player = self.get_player(ctx.guild)
         track = player.queue.current if player else None
         if track is None:
-            await reply(interaction, "Nothing is playing.", ephemeral=True)
+            await reply(ctx, "Nothing is playing.", ephemeral=True)
             return
         state = " (paused)" if player.is_paused else ""
         await reply(
-            interaction,
+            ctx,
             f"**{esc(track.label)}**{state}\n"
             f"<{track.page_url}>\n"
             f"Duration: {format_duration(track.duration)} · Requested by {esc(track.requested_by)}",
         )
 
-    @app_commands.command(description="Remove a track from the queue")
+    @commands.hybrid_command(description="Remove a track from the queue")
     @app_commands.describe(position="Position in the queue (see /queue)")
-    @app_commands.guild_only()
-    async def remove(self, interaction: discord.Interaction, position: app_commands.Range[int, 1]):
-        player = await self.control_player(interaction)
+    @commands.guild_only()
+    async def remove(self, ctx: commands.Context, position: commands.Range[int, 1]):
+        player = await self.control_player(ctx)
         if player is None:
             return
         try:
             track = player.queue.remove(position)
         except IndexError:
-            await reply(interaction, f"There is no track at position {position}.", ephemeral=True)
+            await reply(ctx, f"There is no track at position {position}.", ephemeral=True)
             return
         player.warm_up_queue()
-        await reply(interaction, f"Removed **{esc(track.label)}**.")
+        await reply(ctx, f"Removed **{esc(track.label)}**.")
 
-    @app_commands.command(description="Clear the queue but keep the current track playing")
-    @app_commands.guild_only()
-    async def clear(self, interaction: discord.Interaction):
-        player = await self.control_player(interaction)
+    @commands.hybrid_command(description="Clear the queue but keep the current track playing")
+    @commands.guild_only()
+    async def clear(self, ctx: commands.Context):
+        player = await self.control_player(ctx)
         if player is None:
             return
         count = player.queue.clear()
-        await reply(interaction, f"Cleared {count} track{'s' if count != 1 else ''} from the queue.")
+        await reply(ctx, f"Cleared {count} track{'s' if count != 1 else ''} from the queue.")
 
-    @app_commands.command(description="Shuffle the queue")
-    @app_commands.guild_only()
-    async def shuffle(self, interaction: discord.Interaction):
-        player = await self.control_player(interaction)
+    @commands.hybrid_command(description="Shuffle the queue")
+    @commands.guild_only()
+    async def shuffle(self, ctx: commands.Context):
+        player = await self.control_player(ctx)
         if player is None:
             return
         if len(player.queue.upcoming) < 2:
-            await reply(interaction, "Not enough tracks in the queue to shuffle.", ephemeral=True)
+            await reply(ctx, "Not enough tracks in the queue to shuffle.", ephemeral=True)
             return
         player.queue.shuffle()
         player.warm_up_queue()
-        await reply(interaction, f"Shuffled {len(player.queue.upcoming)} tracks.")
+        await reply(ctx, f"Shuffled {len(player.queue.upcoming)} tracks.")
 
-    @app_commands.command(description="Set the loop mode")
+    @commands.hybrid_command(description="Set the loop mode")
     @app_commands.describe(mode="off, track (repeat current) or queue (repeat everything)")
-    @app_commands.guild_only()
-    async def loop(self, interaction: discord.Interaction, mode: Literal["off", "track", "queue"]):
-        player = await self.control_player(interaction)
+    @commands.guild_only()
+    async def loop(self, ctx: commands.Context, mode: Literal["off", "track", "queue"]):
+        player = await self.control_player(ctx)
         if player is None:
             return
         player.queue.loop_mode = mode
@@ -368,42 +402,48 @@ class Music(commands.Cog):
             "track": "Looping the current track.",
             "queue": "Looping the queue.",
         }
-        await reply(interaction, messages[mode])
+        await reply(ctx, messages[mode])
 
-    @app_commands.command(description="Set the volume")
+    @commands.hybrid_command(description="Set the volume")
     @app_commands.describe(level="Volume from 0 to 100")
-    @app_commands.guild_only()
-    async def volume(self, interaction: discord.Interaction, level: app_commands.Range[int, 0, 100]):
-        player = await self.control_player(interaction)
+    @commands.guild_only()
+    async def volume(self, ctx: commands.Context, level: commands.Range[int, 0, 100]):
+        player = await self.control_player(ctx)
         if player is None:
             return
         player.set_volume(level / 100)
-        await reply(interaction, f"Volume set to {level}%.")
+        await reply(ctx, f"Volume set to {level}%.")
 
     # ---- playlist files ---------------------------------------------------------
 
-    playlist = app_commands.Group(name="playlist", description="Playlist files in the playlists folder", guild_only=True)
+    @commands.hybrid_group(
+        name="playlist", description="Playlist files in the playlists folder", invoke_without_command=True
+    )
+    @commands.guild_only()
+    async def playlist(self, ctx: commands.Context):
+        # Only reachable as a bare `!playlist`; Discord doesn't offer /playlist without a subcommand.
+        await reply(ctx, "Usage: `!playlist load <name> [shuffle]`, `!playlist list` or `!playlist add <name> <url>`")
 
     @playlist.command(name="load", description="Queue all tracks from a playlist file")
     @app_commands.describe(name="Playlist name (file playlists/<name>.txt)", shuffle="Shuffle the tracks before queueing")
-    async def playlist_load(self, interaction: discord.Interaction, name: str, shuffle: bool = False):
-        channel, error = self.join_target(interaction)
+    async def playlist_load(self, ctx: commands.Context, name: str, shuffle: bool = False):
+        channel, error = self.join_target(ctx)
         if error:
-            await reply(interaction, error, ephemeral=True)
+            await reply(ctx, error, ephemeral=True)
             return
         try:
             playlists.playlist_path(name)
         except playlists.PlaylistError as e:
-            await reply(interaction, str(e), ephemeral=True)
+            await reply(ctx, str(e), ephemeral=True)
             return
-        await interaction.response.defer()
+        await ctx.typing()
         try:
             parsed = await asyncio.to_thread(playlists.read_playlist, name)
         except playlists.PlaylistError as e:
-            await reply(interaction, str(e))
+            await reply(ctx, str(e))
             return
 
-        requested_by = interaction.user.display_name
+        requested_by = ctx.author.display_name
         tracks: list[Track] = []
         failed_playlists = 0
         for url in parsed.urls:
@@ -429,17 +469,17 @@ class Music(commands.Cog):
             notes.append(f"Stopped at the limit of {config.MAX_PLAYLIST_ENTRIES} tracks.")
 
         if not tracks:
-            await reply(interaction, " ".join([f"`{name}` has no playable entries."] + notes))
+            await reply(ctx, " ".join([f"`{name}` has no playable entries."] + notes))
             return
         if shuffle:
             random.shuffle(tracks)
-        player = await self.connect(interaction, channel)
+        player = await self.connect(ctx, channel)
         if player is None:
             return
         player.enqueue(tracks)
         shuffled = " (shuffled)" if shuffle else ""
         message = f"Queued {len(tracks)} track{'s' if len(tracks) != 1 else ''} from `{name}`{shuffled}."
-        await reply(interaction, " ".join([message] + notes))
+        await reply(ctx, " ".join([message] + notes))
 
     @playlist_load.autocomplete("name")
     async def playlist_name_autocomplete(self, interaction: discord.Interaction, current: str):
@@ -448,29 +488,29 @@ class Music(commands.Cog):
         return [app_commands.Choice(name=n, value=n) for n in names[:25]]
 
     @playlist.command(name="list", description="List the playlist files")
-    async def playlist_list(self, interaction: discord.Interaction):
+    async def playlist_list(self, ctx: commands.Context):
         found = await asyncio.to_thread(playlists.list_playlists)
         if not found:
-            await reply(interaction, "No playlists yet. Put `.txt` files in the `playlists` folder.", ephemeral=True)
+            await reply(ctx, "No playlists yet. Put `.txt` files in the `playlists` folder.", ephemeral=True)
             return
         lines = [f"`{name}` - {count} entr{'ies' if count != 1 else 'y'}" for name, count in found]
         text = "**Playlists**\n" + "\n".join(lines)
         if len(text) > 1900:
             text = text[:1900] + "\n…"
-        await reply(interaction, text)
+        await reply(ctx, text)
 
     @playlist.command(name="add", description="Add a YouTube link to a playlist file (creates it if needed)")
     @app_commands.describe(name="Playlist name", url="YouTube video or playlist URL")
-    async def playlist_add(self, interaction: discord.Interaction, name: str, url: str):
+    async def playlist_add(self, ctx: commands.Context, name: str, url: str):
         try:
             created = await asyncio.to_thread(playlists.add_to_playlist, name, url)
         except playlists.PlaylistError as e:
-            await reply(interaction, str(e), ephemeral=True)
+            await reply(ctx, str(e), ephemeral=True)
             return
         if created:
-            await reply(interaction, f"Created playlist `{name}` and added <{url.strip()}>.")
+            await reply(ctx, f"Created playlist `{name}` and added <{url.strip()}>.")
         else:
-            await reply(interaction, f"Added <{url.strip()}> to `{name}`.")
+            await reply(ctx, f"Added <{url.strip()}> to `{name}`.")
 
     playlist_add.autocomplete("name")(playlist_name_autocomplete)
 
@@ -495,10 +535,19 @@ class Music(commands.Cog):
 
     # ---- errors ---------------------------------------------------------------
 
-    async def cog_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
-        log.exception("Error in /%s", interaction.command.name if interaction.command else "?", exc_info=error)
+    async def cog_command_error(self, ctx: commands.Context, error: commands.CommandError):
+        error = unwrap_error(error)
+        if isinstance(error, (commands.NoPrivateMessage, app_commands.NoPrivateMessage)):
+            message = "That command only works in a server."
+        elif isinstance(error, commands.UserInputError) and ctx.command is not None:
+            reason = str(error).rstrip(".")
+            message = f"{reason}. {usage(ctx.command)}" if reason else usage(ctx.command)
+        else:
+            name = ctx.command.qualified_name if ctx.command else "?"
+            log.error("Error in command %s", name, exc_info=error)
+            message = "Something went wrong. Check the bot's console for details."
         try:
-            await reply(interaction, "Something went wrong. Check the bot's console for details.", ephemeral=True)
+            await reply(ctx, message, ephemeral=True)
         except discord.HTTPException:
             pass
 
