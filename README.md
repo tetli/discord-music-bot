@@ -71,7 +71,7 @@ Every command works both as a slash command (`/play ...`) and with a `!` prefix 
 
 All of these also work with `!` instead of `/`, e.g. `!play never gonna give you up`, `!volume 30`, `!playlist load chill true`.
 
-Control commands (skip, pause, volume, ...) only work if you're in the same voice channel as the bot. The bot leaves on its own after 5 minutes with nothing playing, or 2 minutes alone in the channel.
+Control commands (skip, pause, volume, ...) only work if you're in the same voice channel as the bot. The bot leaves on its own after 5 minutes with nothing playing, or 1 minute after everyone else has left its channel.
 
 ## Playlist files
 

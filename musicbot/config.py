@@ -18,7 +18,7 @@ MAX_PLAYLIST_ENTRIES = 500
 
 DEFAULT_VOLUME = 0.5
 IDLE_TIMEOUT = 5 * 60  # seconds with nothing playing before leaving
-ALONE_TIMEOUT = 2 * 60  # seconds alone in the voice channel before leaving
+ALONE_TIMEOUT = 60  # seconds alone in the voice channel before leaving
 QUEUE_PAGE_SIZE = 10
 METADATA_CONCURRENCY = 3  # parallel title/duration lookups for the queue view
 QUEUE_METADATA_TIMEOUT = 8  # seconds /queue waits for missing titles before showing the page
