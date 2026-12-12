@@ -267,6 +267,37 @@ def test_bad_track_is_skipped_and_queue_continues():
     run(scenario())
 
 
+def test_ghost_tracks_are_not_announced():
+    async def scenario():
+        player, _ = make_player()
+        ghost = make_track("a")
+        ghost.ghost = True
+        player.enqueue([ghost, make_track("b")])
+        await settle()
+        assert player.voice.played_urls == ["stream://a"]
+        assert player.text_channel.messages == []
+        player.voice.finish()
+        await settle()
+        assert player.text_channel.messages == ["Now playing: **B** [1:40]"]
+        await player.destroy()
+
+    run(scenario())
+
+
+def test_ghost_track_skip_message_hides_title():
+    async def scenario():
+        player, _ = make_player()
+        ghost = make_track("bad")
+        ghost.ghost = True
+        player.enqueue([ghost, make_track("c")])
+        await settle()
+        skips = [m for m in player.text_channel.messages if m.startswith("Skipping")]
+        assert skips == ["Skipping a track: this video is unavailable."]
+        await player.destroy()
+
+    run(scenario())
+
+
 def test_skip_goes_to_next_track_even_in_track_loop():
     async def scenario():
         player, _ = make_player()

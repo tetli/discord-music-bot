@@ -29,6 +29,8 @@ class Track:
     title: str | None
     duration: int | None  # seconds
     requested_by: str  # display name
+    # Queued with /play ... -ghost: never announced in the channel.
+    ghost: bool = field(default=False, compare=False)
     # Background title/duration lookup for the queue view: "pending", "done" or "failed".
     lookup: Literal["pending", "done", "failed"] = field(default="pending", compare=False)
 
@@ -39,6 +41,13 @@ class Track:
     @property
     def needs_metadata(self) -> bool:
         return self.lookup == "pending" and (self.title is None or self.duration is None)
+
+
+def skip_label(track: Track) -> str:
+    """How a "Skipping ..." message names the track; ghost tracks stay unnamed."""
+    if track.ghost:
+        return "a track"
+    return f"**{discord.utils.escape_markdown(track.label)}**"
 
 
 def format_duration(seconds: int | None) -> str:
@@ -284,13 +293,13 @@ class GuildPlayer:
             try:
                 title, duration, stream_url = await asyncio.to_thread(self._resolver, track.page_url)
             except ytdl.YTDLError as e:
-                await self.send(f"Skipping **{discord.utils.escape_markdown(track.label)}**: {e}")
+                await self.send(f"Skipping {skip_label(track)}: {e}")
                 self.queue.drop_current()
                 announce = True
                 continue
             except Exception:
                 log.exception("Unexpected error resolving %s", track.page_url)
-                await self.send(f"Skipping **{discord.utils.escape_markdown(track.label)}**: couldn't load this video.")
+                await self.send(f"Skipping {skip_label(track)}: couldn't load this video.")
                 self.queue.drop_current()
                 announce = True
                 continue
@@ -306,7 +315,7 @@ class GuildPlayer:
                 self.voice.play(self._source_factory(stream_url, self.volume), after=self._after)
             except Exception:
                 log.exception("Could not start playback of %s", track.page_url)
-                await self.send(f"Skipping **{discord.utils.escape_markdown(track.label)}**: playback failed.")
+                await self.send(f"Skipping {skip_label(track)}: playback failed.")
                 self.queue.drop_current()
                 announce = True
                 continue
@@ -314,7 +323,7 @@ class GuildPlayer:
             if config.DEBUG_VOICE:
                 self.loop.create_task(self._log_voice_health(track, 5))
                 self.loop.create_task(self._log_voice_health(track, 30))
-            if announce:
+            if announce and not track.ghost:
                 await self.send(
                     f"Now playing: **{discord.utils.escape_markdown(track.label)}** "
                     f"[{format_duration(track.duration)}]"
